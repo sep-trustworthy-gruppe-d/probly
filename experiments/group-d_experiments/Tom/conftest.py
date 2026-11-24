@@ -10,6 +10,12 @@ from __future__ import annotations
 # TODO(upstream-pr): remove Windows cext workaround
 import sys
 import types
+from pathlib import Path
+
+# Make sibling modules importable when pytest is launched from the project root.
+_EXPERIMENT_DIR = Path(__file__).resolve().parent
+if str(_EXPERIMENT_DIR) not in sys.path:
+    sys.path.insert(0, str(_EXPERIMENT_DIR))
 
 try:
     import shapiq.tree.conversion.cext  # noqa: F401

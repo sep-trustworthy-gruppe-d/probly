@@ -11,6 +11,9 @@ function names / signatures against your installed probly version.
 
 from __future__ import annotations
 
+import argparse
+from pathlib import Path
+
 import numpy as np
 import torch
 from torch import nn
@@ -22,14 +25,19 @@ IMAGENET_STD = (0.229, 0.224, 0.225)
 
 
 def build_probly_vgg16(kind: str = "dropout", p: float = 0.2, num_members: int = 5) -> nn.Module | nn.ModuleList:
-    """VGG-16 turned into an uncertainty-aware model with probly."""
+    """Build an uncertainty-aware VGG-16 model using Probly transformations."""
     from torchvision.models import VGG16_Weights, vgg16  # noqa: PLC0415
 
     base = vgg16(weights=VGG16_Weights.IMAGENET1K_V1).eval()
     if kind == "dropout":
         from probly.transformation import dropout  # noqa: PLC0415
 
-        return dropout(base, p=p)
+        # Replace VGG's built-in dropout so the requested probability is the only one used.
+        base.classifier = nn.Sequential(
+            *(nn.Identity() if isinstance(layer, nn.Dropout) else layer for layer in base.classifier)
+        )
+        base.classifier = dropout(base.classifier, p=p)
+        return base
     if kind == "ensemble":
         from probly.transformation import ensemble  # noqa: PLC0415
 
@@ -48,7 +56,8 @@ def make_predict_fn(
 
     * ``nn.ModuleList`` / list  -> one forward pass per ensemble member (``M = len(model)``).
     * single ``nn.Module``      -> ``n_samples`` stochastic passes with only Dropout layers in
-      train mode (MC-dropout), everything else (e.g. BatchNorm) stays in eval mode.
+      train mode (MC-dropout), everything else (e.g. BatchNorm) stays in eval mode. VGG feature
+      extraction is cached once per input batch and only its classifier is repeated.
     * ``class_subset``          -> restrict to K classes and renormalise (keeps entropies and
       credal sets meaningful when only a few classes, e.g. dog vs. cat, matter).
     """
@@ -68,10 +77,19 @@ def make_predict_fn(
             outs = [torch.softmax(m(x), dim=-1) for m in members]
         else:
             net = members[0]
+            is_vgg = all(hasattr(net, name) for name in ("features", "avgpool", "classifier"))
+            if is_vgg:
+                features = net.avgpool(net.features(x))
+                features = torch.flatten(features, 1)
+                classifier = net.classifier
             for mod in net.modules():
                 if isinstance(mod, nn.modules.dropout._DropoutNd):
                     mod.train()
-            outs = [torch.softmax(net(x), dim=-1) for _ in range(n_samples)]
+            if is_vgg:
+                logits = [classifier(features) for _ in range(n_samples)]
+            else:
+                logits = [net(x) for _ in range(n_samples)]
+            outs = [torch.softmax(output, dim=-1) for output in logits]
             net.eval()
         probs = torch.stack(outs, dim=1)  # (B, M, 1000)
         if class_subset is not None:
@@ -90,16 +108,37 @@ def load_image(path: str, size: int = 224) -> np.ndarray:
 
 
 if __name__ == "__main__":
-    import sys
+    parser = argparse.ArgumentParser(description="Explain predictive uncertainty for an image with VGG-16.")
+    parser.add_argument(
+        "image",
+        nargs="?",
+        default=Path(__file__).resolve().parent / "Pictures" / "DogCat.jpeg",
+        type=Path,
+        help="input image (default: this folder's Pictures/DogCat.jpeg)",
+    )
+    parser.add_argument("--kind", choices=("dropout", "ensemble"), default="dropout")
+    parser.add_argument("--samples", type=int, default=8, help="MC-dropout samples")
+    parser.add_argument("--budget", type=int, default=600, help="maximum coalition evaluations")
+    parser.add_argument("--device", help="torch device, for example cpu or cuda")
+    args = parser.parse_args()
+    if not args.image.is_file():
+        parser.error(f"image file does not exist: {args.image}")
 
-    image = load_image(sys.argv[1])  # e.g. a photo containing a dog and a cat
+    image = load_image(str(args.image))
     predict = make_predict_fn(
-        build_probly_vgg16("dropout", p=0.2),
-        n_samples=8,
+        build_probly_vgg16(args.kind, p=0.2),
+        n_samples=args.samples,
+        device=args.device,
         class_subset=[207, 281],  # golden retriever, tabby cat (example ImageNet ids)
     )
     exp = explain_uncertainty(
-        image, predict, grid_shape=(4, 4), measure="epistemic", baseline="blur", budget=600, batch_size=16
+        image,
+        predict,
+        grid_shape=(4, 4),
+        measure="epistemic",
+        baseline="blur",
+        budget=args.budget,
+        batch_size=16,
     )
     print("total epistemic uncertainty:", exp.full_value)
     for i, j, v in exp.top_interactions(5):
