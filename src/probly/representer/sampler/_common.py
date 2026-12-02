@@ -6,9 +6,10 @@ from collections.abc import Callable, Iterable
 import contextlib
 from typing import Any, Literal, override
 
-from flextype import RegistrationError, copy_explicit_registry_classes
+from flextype import RegistrationError, copy_explicit_registry_classes, flexdispatch
 
 from probly.predictor import IterablePredictor, Predictor, RandomPredictor, RandomRepresentationPredictor, predict
+from probly.representation import Representation
 from probly.representation.sample import Sample, SampleFactory, create_sample
 from probly.representer._representer import Representer, representer
 from probly.traverse_nn import nn_compose
@@ -21,6 +22,23 @@ type SamplingStrategy = Literal["sequential"]
 sampling_preparation_traverser = flexdispatch_traverser[object](name="sampling_preparation_traverser")
 
 CLEANUP_FUNCS = GlobalVariable[set[Callable[[], Any]]](name="CLEANUP_FUNCS")
+
+
+@flexdispatch
+def fixed_rng(predictor: object, seed: int) -> contextlib.AbstractContextManager[None]:
+    """Return a context in which the random draws of a predictor are fixed by a seed.
+
+    The global random state is restored when the context exits.
+
+    Args:
+        predictor: The predictor whose backend is seeded.
+        seed: The seed of the random draws inside the context.
+
+    Returns:
+        The context manager.
+    """
+    msg = f"No seeded sampling registered for type {type(predictor)}"
+    raise NotImplementedError(msg)
 
 
 def get_sampling_predictor[**In, Out](
@@ -146,3 +164,59 @@ class Sampler[**In, Out, S: Sample](IterableSampler[In, Out, S]):
             num_samples=self.num_samples,
             strategy=self.sampling_strategy,
         )(*args, **kwargs)
+
+
+@flexdispatch
+def share_dropout_masks[T](predictor: T) -> T:
+    """Make the dropout layers of a predictor draw one mask per forward pass, shared by the batch.
+
+    Models often bring their own dropout layers (e.g. the classifier of VGG16), which sampling
+    switches on. With a mask per input, the prediction for an input depends on the other inputs
+    of its batch; with a shared mask it does not. The layers are replaced in place.
+
+    Args:
+        predictor: The predictor. Backends without an implementation are returned unchanged.
+
+    Returns:
+        The predictor.
+    """
+    return predictor
+
+
+@fixed_rng.register(list | tuple)
+def _sequence_fixed_rng(predictor: list | tuple, seed: int) -> contextlib.AbstractContextManager[None]:
+    """Seed the backend of the members of an ensemble given as a list (that of the first member)."""
+    return fixed_rng(predictor[0], seed)
+
+
+class SeededRepresenter[**In, R: Representation](Representer[Any, In, Any, R]):
+    """Wrap a representer so that every call draws the same random numbers.
+
+    Every call runs with the same seed, so a random representer (MC dropout, Laplace, ...) sees the
+    same random models each time: repeated calls are reproducible, and inputs that are passed
+    separately are compared under the same random models, which explanation methods such as Shapley
+    values need. Combine it with random draws that do not depend on the batch (e.g.
+    ``dropout(model, shared_mask=True)`` or Laplace with ``pred_type="nn"``) so that a prediction
+    does not depend on the other inputs of its batch either. The global random state is left
+    untouched.
+    """
+
+    representer: Representer[Any, In, Any, R]
+    seed: int
+
+    def __init__(self, representer: Representer[Any, In, Any, R], seed: int = 0) -> None:
+        """Initialize the seeded representer.
+
+        Args:
+            representer: The representer to wrap.
+            seed: The seed of the random draws of every call.
+        """
+        super().__init__(representer.predictor)
+        self.representer = representer
+        self.seed = seed
+
+    @override
+    def represent(self, *args: In.args, **kwargs: In.kwargs) -> R:
+        """Build the representation of the wrapped representer with fixed random draws."""
+        with fixed_rng(self.predictor, self.seed):
+            return self.representer.represent(*args, **kwargs)

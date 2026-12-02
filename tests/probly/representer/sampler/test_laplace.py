@@ -106,3 +106,20 @@ def test_laplace_sampler_yields_categorical_distributions_per_draw(fitted_glm_la
     drawn = list(rep._predict(tiny_input))  # noqa: SLF001
     assert len(drawn) == 4
     assert all(isinstance(d, CategoricalDistribution) for d in drawn)
+
+
+def test_uncertainty_representer_of_laplace_is_reproducible(fitted_glm_la) -> None:
+    """With ``pred_type="nn"`` the weights are drawn once per call, independent of the batch."""
+    from probly.representer import SeededRepresenter, uncertainty_representer  # noqa: PLC0415
+
+    rep = uncertainty_representer(fitted_glm_la, method=None, num_samples=5, pred_type="nn")
+    assert isinstance(rep, SeededRepresenter)
+    assert isinstance(rep.representer, LaplaceRepresenter)
+    torch.manual_seed(1)
+    x = torch.randn(4, 8)
+    with torch.no_grad():
+        together = rep(x).samples.probabilities
+        assert torch.equal(together, rep(x).samples.probabilities)
+        alone = rep(x[2:3]).samples.probabilities
+    assert torch.allclose(alone[:, 0], together[:, 2], atol=1e-6)
+    assert not torch.allclose(together[0], together[1])  # the weight samples differ

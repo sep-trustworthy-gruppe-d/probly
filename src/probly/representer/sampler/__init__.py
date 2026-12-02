@@ -2,9 +2,18 @@
 
 from probly.lazy_types import FLAX_MODULE, SKLEARN_MODULE, TORCH_MODULE
 
-from ._common import IterableSampler, Sampler, sampling_preparation_traverser
+from ._common import (
+    IterableSampler,
+    Sampler,
+    SeededRepresenter,
+    fixed_rng,
+    sampling_preparation_traverser,
+    share_dropout_masks,
+)
 
 
+@fixed_rng.delayed_register(TORCH_MODULE)
+@share_dropout_masks.delayed_register(TORCH_MODULE)
 @sampling_preparation_traverser.delayed_register(TORCH_MODULE)
 def _(_: type) -> None:
     from . import torch as torch  # noqa: PLC0415
@@ -23,4 +32,7 @@ def _(_: type) -> None:
 __all__ = [
     "IterableSampler",
     "Sampler",
+    "SeededRepresenter",
+    "fixed_rng",
+    "share_dropout_masks",
 ]
