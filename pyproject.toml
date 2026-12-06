@@ -69,7 +69,8 @@ slic = ["scikit-image>=0.23"]
 [dependency-groups]
 torch = [
     "torch>=2.6.0",         # first cp313 wheels
-    "torchvision>=0.21.0"
+    "torchvision>=0.21.0",
+    "timm>=1.0",
 ]
 torch_geometric = [
     { include-group = "torch" },
