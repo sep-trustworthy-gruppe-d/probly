@@ -6,14 +6,15 @@ from ._common import (
     IterableSampler,
     Sampler,
     SeededRepresenter,
+    batch_independent,
+    copy_predictor,
     fixed_rng,
     sampling_preparation_traverser,
-    share_dropout_masks,
 )
 
 
 @fixed_rng.delayed_register(TORCH_MODULE)
-@share_dropout_masks.delayed_register(TORCH_MODULE)
+@batch_independent.delayed_register(TORCH_MODULE)
 @sampling_preparation_traverser.delayed_register(TORCH_MODULE)
 def _(_: type) -> None:
     from . import torch as torch  # noqa: PLC0415
@@ -33,6 +34,7 @@ __all__ = [
     "IterableSampler",
     "Sampler",
     "SeededRepresenter",
+    "batch_independent",
+    "copy_predictor",
     "fixed_rng",
-    "share_dropout_masks",
 ]

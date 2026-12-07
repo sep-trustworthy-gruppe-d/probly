@@ -10,7 +10,7 @@ import torch.nn
 
 from probly.layers.torch import DropConnectLinear, SharedMaskDropout
 
-from ._common import CLEANUP_FUNCS, fixed_rng, sampling_preparation_traverser, share_dropout_masks
+from ._common import CLEANUP_FUNCS, batch_independent, copy_predictor, fixed_rng, sampling_preparation_traverser
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -80,17 +80,25 @@ register_forced_train_mode(_TorchSharedChannelDropout)
 _CHANNEL_DROPOUT = (torch.nn.Dropout1d, torch.nn.Dropout2d, torch.nn.Dropout3d)
 
 
-@share_dropout_masks.register(torch.nn.Module)
-def torch_share_dropout_masks(predictor: torch.nn.Module) -> torch.nn.Module:
-    """Replace dropout layers by ones that share their mask across the batch, with the same ``p``.
+@batch_independent.register(torch.nn.Module)
+def torch_batch_independent(predictor: torch.nn.Module, *, copy: bool = False) -> torch.nn.Module:
+    """Share the dropout masks across the batch and put the module into evaluation mode.
 
     ``torch.nn.Dropout`` becomes a :class:`SharedMaskDropout`, ``Dropout1d/2d/3d`` a channel dropout
-    with one channel mask for the whole batch.
+    with one channel mask for the whole batch, both with the same ``p``. Evaluation mode fixes
+    batch normalization; sampling switches the dropout layers on again. A module without such
+    dropout layers that is already in evaluation mode is returned as it is.
     """
+    per_input = (torch.nn.Dropout, *_CHANNEL_DROPOUT)
+    modules = list(predictor.modules())
+    if not any(m.training or type(m) in per_input for m in modules):
+        return predictor
+    if copy:
+        predictor = copy_predictor(predictor)
     for parent in list(predictor.modules()):
         for name, child in list(parent.named_children()):
             if type(child) is torch.nn.Dropout:
-                setattr(parent, name, SharedMaskDropout(child.p).train(child.training))
+                setattr(parent, name, SharedMaskDropout(child.p))
             elif isinstance(child, _CHANNEL_DROPOUT):
-                setattr(parent, name, _TorchSharedChannelDropout(child.p).train(child.training))
-    return predictor
+                setattr(parent, name, _TorchSharedChannelDropout(child.p))
+    return predictor.eval()

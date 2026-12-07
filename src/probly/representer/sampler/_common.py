@@ -4,7 +4,8 @@ from __future__ import annotations
 
 from collections.abc import Callable, Iterable
 import contextlib
-from typing import Any, Literal, override
+from copy import copy as shallow_copy, deepcopy
+from typing import Any, Literal, cast, override
 
 from flextype import RegistrationError, copy_explicit_registry_classes, flexdispatch
 
@@ -166,21 +167,62 @@ class Sampler[**In, Out, S: Sample](IterableSampler[In, Out, S]):
         )(*args, **kwargs)
 
 
-@flexdispatch
-def share_dropout_masks[T](predictor: T) -> T:
-    """Make the dropout layers of a predictor draw one mask per forward pass, shared by the batch.
+def copy_predictor[T](predictor: T) -> T:
+    """Copy a predictor together with the predictor types registered for it and its parts.
 
-    Models often bring their own dropout layers (e.g. the classifier of VGG16), which sampling
-    switches on. With a mask per input, the prediction for an input depends on the other inputs
-    of its batch; with a shared mask it does not. The layers are replaced in place.
+    probly registers predictor types for single objects, also for the parts of a predictor (e.g. the
+    Dirichlet model inside a conformal predictor). A plain ``deepcopy`` loses them; here every copied
+    object gets the registrations of its original.
+    """
+    memo: dict[int, Any] = {}
+    copy = deepcopy(predictor, memo)
+    originals = {id(original): original for original in memo.get(id(memo), [])}
+    originals[id(predictor)] = predictor
+    for key, copied in memo.items():
+        original = originals.get(key)
+        if original is not None and copied is not original:
+            with contextlib.suppress(RegistrationError, TypeError):
+                copy_explicit_registry_classes(original, copied)
+    return copy
+
+
+@flexdispatch
+def batch_independent[T](predictor: T, *, copy: bool = False) -> T:
+    """Make the predictions of a predictor independent of the other inputs of their batch.
+
+    Two things let a prediction depend on its batch: dropout that draws one mask per input
+    (models often bring such layers, e.g. the classifier of VGG16, and sampling switches them on),
+    and batch normalization in training mode. Dropout layers are replaced by ones that share their
+    mask across the batch, and the predictor is put into evaluation mode; sampling still switches
+    the random layers on. A predictor that needs no change is returned as it is.
 
     Args:
         predictor: The predictor. Backends without an implementation are returned unchanged.
+        copy: Whether to change a copy instead of the predictor itself. The copy is only made if
+            something must change, because a copy can lose state that is bound to the original,
+            e.g. predictor types registered for objects inside it.
 
     Returns:
-        The predictor.
+        The batch independent predictor: the predictor itself, or a changed copy.
     """
+    del copy  # without an implementation for the backend, nothing changes and nothing is copied
     return predictor
+
+
+@batch_independent.register(list | tuple)
+def _sequence_batch_independent[T: list | tuple](predictor: T, *, copy: bool = False) -> T:
+    """Make every member of an ensemble given as a list batch independent."""
+    members = [batch_independent(member, copy=copy) for member in predictor]
+    if all(new is old for new, old in zip(members, predictor, strict=True)):
+        return predictor
+    result = shallow_copy(predictor) if copy else predictor
+    if isinstance(result, tuple):
+        return cast("T", type(result)(members))
+    cast("list[Any]", result)[:] = members
+    if result is not predictor:
+        with contextlib.suppress(RegistrationError):
+            copy_explicit_registry_classes(predictor, result)
+    return result
 
 
 @fixed_rng.register(list | tuple)
