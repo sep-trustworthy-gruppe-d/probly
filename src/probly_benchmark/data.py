@@ -348,12 +348,12 @@ class _DcicZeroOrderDataset(torch.utils.data.Dataset):
         # annotations.json is a JSON list of annotator objects, each with a "name"
         # and an "annotations" list of {"image_path": ..., "class_label": ...}
         # records. image_path includes the dataset-name prefix (e.g.
-        # "MiceBone/fold2/img.png") and class_label is a string (e.g. "g", "ug",
+        # "MiceBone/fold2/GuitarDog.jpeg") and class_label is a string (e.g. "g", "ug",
         # "nr"), not an integer. We group all per-annotator records by image_path
         # and map string labels to contiguous integers via a sorted vocabulary.
 
         # Collect {relative_path_within_fold_dir: [str_label, ...]}
-        # Strip the leading "<DatasetName>/" prefix so paths become "fold1/img.png".
+        # Strip the leading "<DatasetName>/" prefix so paths become "fold1/GuitarDog.jpeg".
         dataset_prefix = dataset_root.name + "/"
         raw_annotations: dict[str, list[str]] = {}
         for annotator in raw:
