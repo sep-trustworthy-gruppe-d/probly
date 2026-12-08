@@ -11,19 +11,11 @@ from probly.representation.distribution import CategoricalDistribution, create_c
 from probly.representation.distribution.torch_categorical import TorchCategoricalDistributionSample
 from probly.representation.sample import Sample, SampleFactory, create_sample
 from probly.representer._representer import representer
-from probly.representer.sampler._common import Sampler, SamplingStrategy, fixed_rng
-from probly.representer.sampler.torch import torch_fixed_rng
+from probly.representer.sampler._common import Sampler, SamplingStrategy
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
-    from contextlib import AbstractContextManager
     from typing import Any
-
-
-@fixed_rng.register(BaseLaplace)
-def _laplace_fixed_rng(predictor: BaseLaplace, seed: int) -> AbstractContextManager[None]:
-    """Seed the posterior samples of a Laplace approximation (drawn with torch on its model's device)."""
-    return torch_fixed_rng(predictor.model, seed)
 
 
 @representer.register(BaseLaplace)
